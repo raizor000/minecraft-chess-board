@@ -150,14 +150,25 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
         }
     }
 
-    private boolean configured() {
+    private String packUrl() {
         String s = this.getConfig().getString("pack-url", "");
-        return (s.startsWith("http://") || s.startsWith("https://")) && !s.contains("YOUR_SERVER_IP");
+        if ((s.startsWith("http://") || s.startsWith("https://")) && !s.contains("YOUR_SERVER_IP")) {
+            return s;
+        }
+        if (this.getConfig().getBoolean("pack-server", true)) {
+            return "http://127.0.0.1:" + this.getConfig().getInt("pack-port", 8123) + "/boardgames.zip";
+        }
+        return null;
+    }
+
+    private boolean configured() {
+        return this.packUrl() != null;
     }
 
     private void sendPack(Player p) {
-        if (this.configured()) {
-            p.setResourcePack(this.packId, this.getConfig().getString("pack-url"), this.hash, (Component) Component.text((String) "Модели шахмат и шашек"), this.getConfig().getBoolean("pack-required", true));
+        String url = this.packUrl();
+        if (url != null) {
+            p.setResourcePack(this.packId, url, this.hash, (Component) Component.text((String) "Модели шахмат и шашек"), this.getConfig().getBoolean("pack-required", true));
         }
     }
 
@@ -213,11 +224,64 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
         t.entities.add(e);
     }
 
+    private static final double S = 2.0;
+
+    private ItemStack pieceStack(Table t, int piece) {
+        ItemStack stack = new ItemStack(piece > 0 ? Material.QUARTZ : Material.COAL);
+        ItemMeta meta = stack.getItemMeta();
+        String type;
+        if (t.kind == Game.Kind.CHECKERS) {
+            type = Math.abs(piece) == 2 ? "checker_king" : "checker";
+        } else {
+            type = switch (Math.abs(piece)) {
+                case 1 -> "pawn";
+                case 2 -> "knight";
+                case 3 -> "bishop";
+                case 4 -> "rook";
+                case 5 -> "queen";
+                default -> "king";
+            };
+        }
+        meta.setItemModel(new NamespacedKey("boardgames", (piece > 0 ? "white_" : "black_") + type));
+        stack.setItemMeta(meta);
+        return stack;
+    }
+
     private void render(Table t) {
-        t.entities.forEach(Entity::remove);
-        t.entities.clear();
+        t.clearEntities();
         if (t.base.getWorld() == null) {
             this.getLogger().warning("Мир для доски " + t.id + " не загружен, рендер пропущен");
+            return;
+        }
+        for (int i = 0; i < 64; i++) {
+            Location l = t.base.clone().add((i % 8) * S, 0.0, (i / 8) * S);
+            Chunk c = l.getChunk();
+            if (this.tickets.add(c)) {
+                c.addPluginChunkTicket((Plugin) this);
+            }
+            BlockDisplay tile = (BlockDisplay) l.getWorld().spawn(l, BlockDisplay.class);
+            this.tag((Entity) tile, t, i);
+            tile.setTransformation(new Transformation(new Vector3f(), new Quaternionf(), new Vector3f((float) S, 0.12f, (float) S), new Quaternionf()));
+            t.tiles[i] = tile;
+
+            Interaction hit = (Interaction) l.getWorld().spawn(l.clone().add(S / 2.0, 0.12, S / 2.0), Interaction.class);
+            hit.setInteractionWidth((float) S);
+            hit.setInteractionHeight((float) (S * 0.9));
+            hit.setResponsive(true);
+            this.tag((Entity) hit, t, i);
+            t.hits[i] = hit;
+        }
+        TextDisplay label = (TextDisplay) t.base.getWorld().spawn(t.base.clone().add(4.0 * S, 1.0 * S, -0.7 * S), TextDisplay.class);
+        this.tag((Entity) label, t, -1);
+        label.setBillboard(Display.Billboard.CENTER);
+        t.label = label;
+        this.refresh(t);
+    }
+
+    private void refresh(Table t) {
+        if (t.base.getWorld() == null) return;
+        if (t.tiles[0] == null || t.tiles[0].isDead()) {
+            this.render(t);
             return;
         }
         HashSet<Integer> targets = new HashSet<Integer>();
@@ -227,52 +291,37 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
                 targets.add(m.to());
             }
         }
-        int i = 0;
-        while (i < 64) {
-            Location l = t.base.clone().add((double) (i % 8), 0.0, (double) (i / 8));
-            Chunk c = l.getChunk();
-            if (this.tickets.add(c)) {
-                c.addPluginChunkTicket((Plugin) this);
+        for (int i = 0; i < 64; i++) {
+            BlockDisplay tile = t.tiles[i];
+            if (tile == null || tile.isDead()) {
+                this.render(t);
+                return;
             }
-            BlockDisplay tile = (BlockDisplay) l.getWorld().spawn(l, BlockDisplay.class);
-            this.tag((Entity) tile, t, i);
             tile.setBlock((i == t.selected ? Material.GOLD_BLOCK : (targets.contains(i) ? Material.LIME_CONCRETE : ((i % 8 + i / 8) % 2 == 0 ? Material.GRAY_CONCRETE : Material.SMOOTH_QUARTZ))).createBlockData());
-            tile.setTransformation(new Transformation(new Vector3f(), new Quaternionf(), new Vector3f(1.0f, 0.12f, 1.0f), new Quaternionf()));
-            Interaction hit = (Interaction) l.getWorld().spawn(l.clone().add(0.5, 0.12, 0.5), Interaction.class);
-            hit.setInteractionWidth(1.0f);
-            hit.setInteractionHeight(0.9f);
-            hit.setResponsive(true);
-            this.tag((Entity) hit, t, i);
+
             int piece = t.game.board[i];
-            if (piece != 0) {
-                ItemDisplay item = (ItemDisplay) l.getWorld().spawn(l.clone().add(0.5, 0.62, 0.5), ItemDisplay.class);
-                this.tag((Entity) item, t, i);
-                ItemStack stack = new ItemStack(piece > 0 ? Material.QUARTZ : Material.COAL);
-                ItemMeta meta = stack.getItemMeta();
-                String type;
-                if (t.kind == Game.Kind.CHECKERS) {
-                    type = Math.abs(piece) == 2 ? "checker_king" : "checker";
-                } else {
-                    type = switch (Math.abs(piece)) {
-                        case 1 -> "pawn";
-                        case 2 -> "knight";
-                        case 3 -> "bishop";
-                        case 4 -> "rook";
-                        case 5 -> "queen";
-                        default -> "king";
-                    };
+            ItemDisplay item = t.pieces[i];
+            if (piece == 0) {
+                if (item != null && !item.isDead()) {
+                    item.remove();
+                    t.entities.remove(item);
                 }
-                meta.setItemModel(new NamespacedKey("boardgames", (piece > 0 ? "white_" : "black_") + type));
-                stack.setItemMeta(meta);
-                item.setItemStack(stack);
-                item.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.NONE);
+                t.pieces[i] = null;
+            } else {
+                if (item == null || item.isDead()) {
+                    Location l = t.base.clone().add((i % 8) * S + S / 2.0, 0.12 + 0.5 * S, (i / 8) * S + S / 2.0);
+                    item = (ItemDisplay) l.getWorld().spawn(l, ItemDisplay.class);
+                    this.tag((Entity) item, t, i);
+                    item.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.NONE);
+                    item.setTransformation(new Transformation(new Vector3f(), new Quaternionf(), new Vector3f((float) S, (float) S, (float) S), new Quaternionf()));
+                    t.pieces[i] = item;
+                }
+                item.setItemStack(this.pieceStack(t, piece));
             }
-            ++i;
         }
-        TextDisplay label = (TextDisplay) t.base.getWorld().spawn(t.base.clone().add(4.0, 1.0, -0.7), TextDisplay.class);
-        this.tag((Entity) label, t, -1);
-        label.setBillboard(Display.Billboard.CENTER);
-        label.text((Component) Component.text((String) (t.id + " • " + (t.kind == Game.Kind.CHESS ? "Шахматы" : "Русские шашки") + "\n" + (t.white == null || t.black == null ? "/board join " + t.id : "Ход: " + (t.game.turn == 1 ? "белые" : "чёрные")) + "\na1 → h1 | a8 — дальний ряд")));
+        if (t.label != null && !t.label.isDead()) {
+            t.label.text((Component) Component.text((String) (t.id + " • " + (t.kind == Game.Kind.CHESS ? "Шахматы" : "Русские шашки") + "\n" + (t.white == null || t.black == null ? "/board join " + t.id : "Ход: " + (t.game.turn == 1 ? "белые" : "чёрные")) + "\na1 → h1 | a8 — дальний ряд")));
+        }
         this.onBoardChanged(t);
     }
 
@@ -300,7 +349,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             this.requireTurn(t, p);
             if (t.game.board[square] * t.game.turn > 0 && t.game.forced < 0) {
                 t.selected = square;
-                this.render(t);
+                this.refresh(t);
             } else if (t.selected >= 0) {
                 this.move(t, p, t.selected, square, 5);
             }
@@ -320,7 +369,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
 
     private void move(Table t, Player p, int from, int to, int promotion) {
         this.requireTurn(t, p);
-        Game.Move m = t.game.legal().stream().filter(v -> v.from() == from && v.to() == to && (v.promotion() == 0 || v.promotion() == promotion)).findFirst().orElseThrow(() -> new IllegalArgumentException("Недопустимый ход. В шашках взятие обязательно."));
+        Game.Move m = t.game.legal().stream().filter(v -> v.from() == from && v.to() == to && (v.promotion() == 0 || v.promotion() == promotion)).findFirst().orElseThrow(() -> new IllegalArgumentException(t.kind == Game.Kind.CHECKERS ? "Недопустимый ход. В шашках взятие обязательно." : "Недопустимый ход."));
         t.game.play(m);
         t.drawOffer = null;
         t.selected = t.game.forced;
@@ -335,7 +384,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             if (t.kind == Game.Kind.CHESS && t.game.check(t.game.turn)) {
                 t.say("Шах!");
             }
-            this.render(t);
+            this.refresh(t);
         }
     }
 
@@ -347,7 +396,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
         }
         try {
             if (args.length == 0) {
-                p.sendMessage("§6/board list | join <доска> | leave | invite <игрок> | move <a2> <a4> [q/r/b/n] | draw | pack\n§7Администратор: create <имя> <chess/checkers>, remove <имя>");
+                p.sendMessage("§6/board list | join <доска> | solo <доска> | leave | invite <игрок> | move <a2> <a4> [q/r/b/n] | draw | pack\n§7Администратор: create <имя> <chess/checkers>, remove <имя>");
                 return true;
             }
             switch (args[0].toLowerCase(Locale.ROOT)) {
@@ -382,7 +431,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
                     base.setYaw(0.0f);
                     base.setPitch(0.0f);
                     for (Table other : this.tables.values()) {
-                        if (other.base.getWorld().equals(base.getWorld()) && Math.abs(other.base.getX() - base.getX()) < 9.0 && Math.abs(other.base.getZ() - base.getZ()) < 9.0 && Math.abs(other.base.getY() - base.getY()) < 3.0) {
+                        if (other.base.getWorld().equals(base.getWorld()) && Math.abs(other.base.getX() - base.getX()) < 17.0 && Math.abs(other.base.getZ() - base.getZ()) < 17.0 && Math.abs(other.base.getY() - base.getY()) < 4.0) {
                             throw new IllegalArgumentException("Слишком близко к другой доске");
                         }
                     }
@@ -390,7 +439,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
                     this.tables.put(id, t);
                     this.saveBoards();
                     this.render(t);
-                    p.sendMessage("§aДоска создана от вашей позиции в направлениях +X, +Z. /board join " + id);
+                    p.sendMessage("§aДоска создана от вашей позиции в направлениях +X, +Z (16x16 блоков). /board join " + id);
                     return true;
                 }
                 case "remove" -> {
@@ -416,7 +465,21 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
                         throw new IllegalArgumentException("Доска занята");
                     }
                     t.say(p.getName() + " играет за " + (p.getUniqueId().equals(t.white) ? "белых" : "чёрных"));
-                    this.render(t);
+                    this.refresh(t);
+                    return true;
+                }
+                case "solo" -> {
+                    if (this.playing(p) != null) {
+                        throw new IllegalArgumentException("Сначала /board leave");
+                    }
+                    Table t = this.table(args);
+                    if (t.white != null || t.black != null) {
+                        throw new IllegalArgumentException("Доска уже занята (для solo нужна свободная доска)");
+                    }
+                    t.white = p.getUniqueId();
+                    t.black = p.getUniqueId();
+                    t.say(p.getName() + " тестирует доску (управляет белыми и чёрными)");
+                    this.refresh(t);
                     return true;
                 }
                 case "leave" -> {
@@ -461,7 +524,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
                     if (t.white == null || t.black == null) {
                         throw new IllegalArgumentException("Партия ещё не началась");
                     }
-                    if (t.drawOffer != null && !t.drawOffer.equals(p.getUniqueId())) {
+                    if (t.white.equals(t.black) || (t.drawOffer != null && !t.drawOffer.equals(p.getUniqueId()))) {
                         t.say("Ничья по соглашению");
                         t.reset();
                         return true;
@@ -525,8 +588,8 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
     @Override
     public List<String> onTabComplete(CommandSender s, Command c, String alias, String[] a) {
         String sub = a.length > 0 ? a[0].toLowerCase(Locale.ROOT) : "";
-        List<String> options = a.length == 1 ? List.of("list", "join", "leave", "invite", "move", "draw", "pack", "create", "remove")
-                : (a.length == 2 && (sub.equals("join") || sub.equals("remove")) ? new ArrayList<String>(this.tables.keySet())
+        List<String> options = a.length == 1 ? List.of("list", "join", "solo", "leave", "invite", "move", "draw", "pack", "create", "remove")
+                : (a.length == 2 && (sub.equals("join") || sub.equals("solo") || sub.equals("remove")) ? new ArrayList<String>(this.tables.keySet())
                 : (a.length == 2 && sub.equals("invite") ? Bukkit.getOnlinePlayers().stream().map(Player::getName).toList()
                 : (a.length == 3 && sub.equals("create") ? List.of("chess", "checkers")
                 : (a.length == 5 && sub.equals("move") ? List.of("q", "r", "b", "n") : List.of()))));
@@ -612,7 +675,15 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
     private void pushBoardState(Table t) {
         String base = this.getConfig().getString("api-url", "");
         if (base == null || base.isBlank()) return;
-        String url = base.endsWith("/api/chess/public/position") ? base : base.replaceAll("/+$", "") + "/api/chess/public/position";
+        String normalized = base.replaceAll("/+$", "");
+        String url;
+        if (normalized.endsWith("/api/chess/public/position")) {
+            url = normalized;
+        } else if (normalized.endsWith("/api/chess")) {
+            url = normalized + "/public/position";
+        } else {
+            url = normalized + "/api/chess/public/position";
+        }
         String payload = boardStatePayload(t);
         try {
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
@@ -620,7 +691,12 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
                     .header("Content-Type", "application/json")
                     .POST(java.net.http.HttpRequest.BodyPublishers.ofString(payload))
                     .build();
-            this.apiClient().sendAsync(req, java.net.http.HttpResponse.BodyHandlers.discarding())
+            this.apiClient().sendAsync(req, java.net.http.HttpResponse.BodyHandlers.ofString())
+                    .thenAccept(res -> {
+                        if (res.statusCode() >= 400) {
+                            this.getLogger().warning("API push failed for " + t.id + ": HTTP " + res.statusCode() + " " + res.body());
+                        }
+                    })
                     .exceptionally(ex -> {
                         this.getLogger().warning("API push failed for " + t.id + ": " + ex.getMessage());
                         return null;
@@ -641,7 +717,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             sb.append(",\"fen\":\"").append(json(toFen(t))).append('"');
         }
         if (t.lastFrom >= 0 && t.lastTo >= 0) {
-            sb.append(",\"move\":{\"from\":\"").append(Game.name(t.lastFrom)).append("\",\"to\":\"").append(Game.name(t.lastTo)).append("\"}");
+            sb.append(",\"last_move\":{\"from\":\"").append(Game.name(t.lastFrom)).append("\",\"to\":\"").append(Game.name(t.lastTo)).append("\"}");
         }
         sb.append(",\"pieces\":{");
         boolean first = true;
@@ -654,7 +730,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             sb.append("\"type\":\"").append(json(pieceType(t.kind, piece))).append('"');
             sb.append(",\"color\":\"").append(piece > 0 ? "w" : "b").append('"');
             sb.append(",\"name\":\"").append(json(pieceName(t.kind, piece))).append('"');
-            sb.append("}}");
+            sb.append('}');
         }
         sb.append('}');
         sb.append(",\"board\":[");
@@ -774,6 +850,10 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
         public int lastFrom = -1;
         public int lastTo = -1;
         final List<Entity> entities = new ArrayList<Entity>();
+        final BlockDisplay[] tiles = new BlockDisplay[64];
+        final Interaction[] hits = new Interaction[64];
+        final ItemDisplay[] pieces = new ItemDisplay[64];
+        TextDisplay label;
 
         Table(String id, Location base, Game.Kind kind) {
             this.id = id;
@@ -797,6 +877,15 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             }
         }
 
+        void clearEntities() {
+            this.entities.forEach(Entity::remove);
+            this.entities.clear();
+            java.util.Arrays.fill(this.tiles, null);
+            java.util.Arrays.fill(this.hits, null);
+            java.util.Arrays.fill(this.pieces, null);
+            this.label = null;
+        }
+
         void reset() {
             this.white = null;
             this.black = null;
@@ -805,7 +894,7 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             this.lastFrom = -1;
             this.lastTo = -1;
             this.game = new Game(this.kind);
-            Boardgames.this.render(this);
+            Boardgames.this.refresh(this);
         }
     }
 }

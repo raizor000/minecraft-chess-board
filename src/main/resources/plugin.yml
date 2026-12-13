@@ -3,8 +3,7 @@ version: '1.1'
 main: ua.raizor.boardgames.Boardgames
 api-version: '1.21'
 authors: [ raizor ]
-description:
-  Board games (chess/checkers). Made by raizor. Discord: @rzo000
+description: "Board games (chess/checkers). Made by raizor. Discord: rzo000"
 website: https://cm2news.xyz/profile/raizor
 commands:
   board:
