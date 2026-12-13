@@ -1,6 +1,13 @@
-# Внешний адрес ZIP. Замените YOUR_SERVER_IP и откройте TCP 8123.
+# Настрой ресурспак ZIP. Замените YOUR_SERVER_IP и откройте TCP 8123.
 pack-url: 'http://YOUR_SERVER_IP:8123/boardgames.zip'
 pack-port: 8123
 pack-bind: '0.0.0.0'
 pack-server: true
 pack-required: true
+
+# Публичный API статуса доски (опционально). При включении плагин отправляет
+# актуальное состояние доски после каждого изменения.
+api-enabled: false
+api-url: 'https://example.com'
+# Итоговый board_id = api-board-prefix + id доски (например "mc-")
+api-board-prefix: ''

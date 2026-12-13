@@ -324,6 +324,8 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
         t.game.play(m);
         t.drawOffer = null;
         t.selected = t.game.forced;
+        t.lastFrom = from;
+        t.lastTo = to;
         t.say(p.getName() + ": " + Game.name(from) + " → " + Game.name(to));
         String result = t.game.result();
         if (result != null) {
@@ -591,6 +593,150 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
 
     protected void onBoardChanged(Table t) {
         // Hook for future API sync: send boardStateJson(t) to external service.
+        if (this.getConfig().getBoolean("api-enabled", false)) {
+            this.pushBoardState(t);
+        }
+    }
+
+    private volatile java.net.http.HttpClient apiClient;
+
+    private java.net.http.HttpClient apiClient() {
+        if (this.apiClient == null) {
+            this.apiClient = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(5))
+                    .build();
+        }
+        return this.apiClient;
+    }
+
+    private void pushBoardState(Table t) {
+        String base = this.getConfig().getString("api-url", "");
+        if (base == null || base.isBlank()) return;
+        String url = base.endsWith("/api/chess/public/position") ? base : base.replaceAll("/+$", "") + "/api/chess/public/position";
+        String payload = boardStatePayload(t);
+        try {
+            java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                    .timeout(java.time.Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(payload))
+                    .build();
+            this.apiClient().sendAsync(req, java.net.http.HttpResponse.BodyHandlers.discarding())
+                    .exceptionally(ex -> {
+                        this.getLogger().warning("API push failed for " + t.id + ": " + ex.getMessage());
+                        return null;
+                    });
+        } catch (Exception ex) {
+            this.getLogger().warning("API push build failed for " + t.id + ": " + ex.getMessage());
+        }
+    }
+
+    private String boardStatePayload(Table t) {
+        StringBuilder sb = new StringBuilder();
+        sb.append('{');
+        sb.append("\"board_id\":\"").append(json(this.getConfig().getString("api-board-prefix", "") + t.id)).append('"');
+        sb.append(",\"turn\":\"").append(t.game.turn == 1 ? "w" : "b").append('"');
+        String status = statusText(t);
+        sb.append(",\"status_text\":\"").append(json(status)).append('"');
+        if (t.kind == Game.Kind.CHESS) {
+            sb.append(",\"fen\":\"").append(json(toFen(t))).append('"');
+        }
+        if (t.lastFrom >= 0 && t.lastTo >= 0) {
+            sb.append(",\"move\":{\"from\":\"").append(Game.name(t.lastFrom)).append("\",\"to\":\"").append(Game.name(t.lastTo)).append("\"}");
+        }
+        sb.append(",\"pieces\":{");
+        boolean first = true;
+        for (int i = 0; i < 64; i++) {
+            int piece = t.game.board[i];
+            if (piece == 0) continue;
+            if (!first) sb.append(',');
+            first = false;
+            sb.append('"').append(Game.name(i)).append("\":{");
+            sb.append("\"type\":\"").append(json(pieceType(t.kind, piece))).append('"');
+            sb.append(",\"color\":\"").append(piece > 0 ? "w" : "b").append('"');
+            sb.append(",\"name\":\"").append(json(pieceName(t.kind, piece))).append('"');
+            sb.append("}}");
+        }
+        sb.append('}');
+        sb.append(",\"board\":[");
+        for (int i = 0; i < 64; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(t.game.board[i]);
+        }
+        sb.append(']');
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private String statusText(Table t) {
+        String result = t.game.result();
+        if (result != null) return result;
+        if (t.white == null || t.black == null) return "Ожидание игроков";
+        String turn = t.game.turn == 1 ? "Ход белых" : "Ход чёрных";
+        if (t.kind == Game.Kind.CHESS && t.game.check(t.game.turn)) turn += " (шах)";
+        return turn;
+    }
+
+    private static String pieceType(Game.Kind kind, int piece) {
+        if (kind == Game.Kind.CHECKERS) {
+            return Math.abs(piece) == 2 ? "k" : "m";
+        }
+        return switch (Math.abs(piece)) {
+            case 1 -> "p";
+            case 2 -> "n";
+            case 3 -> "b";
+            case 4 -> "r";
+            case 5 -> "q";
+            default -> "k";
+        };
+    }
+
+    private static String toFen(Table t) {
+        StringBuilder sb = new StringBuilder();
+        for (int rank = 7; rank >= 0; rank--) {
+            int empty = 0;
+            for (int file = 0; file < 8; file++) {
+                int piece = t.game.board[file + rank * 8];
+                if (piece == 0) {
+                    empty++;
+                    continue;
+                }
+                if (empty > 0) {
+                    sb.append(empty);
+                    empty = 0;
+                }
+                sb.append(fenPiece(piece));
+            }
+            if (empty > 0) sb.append(empty);
+            if (rank > 0) sb.append('/');
+        }
+        sb.append(' ').append(t.game.turn == 1 ? 'w' : 'b').append(' ');
+        String castling = castlingFen(t.game.rights);
+        sb.append(castling.isEmpty() ? "-" : castling).append(' ');
+        sb.append(t.game.ep >= 0 ? Game.name(t.game.ep) : "-").append(' ');
+        sb.append(Math.max(0, t.game.halfmoves)).append(' ');
+        sb.append(1);
+        return sb.toString();
+    }
+
+    private static String castlingFen(int rights) {
+        StringBuilder sb = new StringBuilder();
+        if ((rights & 1) != 0) sb.append('K');
+        if ((rights & 2) != 0) sb.append('Q');
+        if ((rights & 4) != 0) sb.append('k');
+        if ((rights & 8) != 0) sb.append('q');
+        return sb.toString();
+    }
+
+    private static char fenPiece(int piece) {
+        char c = switch (Math.abs(piece)) {
+            case 1 -> 'p';
+            case 2 -> 'n';
+            case 3 -> 'b';
+            case 4 -> 'r';
+            case 5 -> 'q';
+            default -> 'k';
+        };
+        return piece > 0 ? Character.toUpperCase(c) : c;
     }
 
     private static String pieceName(Game.Kind kind, int piece) {
@@ -625,6 +771,8 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
         public UUID black;
         public UUID drawOffer;
         public int selected = -1;
+        public int lastFrom = -1;
+        public int lastTo = -1;
         final List<Entity> entities = new ArrayList<Entity>();
 
         Table(String id, Location base, Game.Kind kind) {
@@ -654,6 +802,8 @@ public final class Boardgames extends JavaPlugin implements Listener, CommandExe
             this.black = null;
             this.drawOffer = null;
             this.selected = -1;
+            this.lastFrom = -1;
+            this.lastTo = -1;
             this.game = new Game(this.kind);
             Boardgames.this.render(this);
         }
